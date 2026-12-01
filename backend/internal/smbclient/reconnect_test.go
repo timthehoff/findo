@@ -3,6 +3,7 @@ package smbclient
 import (
 	"errors"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -111,5 +112,60 @@ func TestDoRedialsOnceForConcurrentFailures(t *testing.T) {
 func TestDoNotConnected(t *testing.T) {
 	if err := New("h", "s", "u", "p").do(func(*smb2.Share) error { return nil }); err == nil {
 		t.Fatal("expected not connected")
+	}
+}
+
+func TestDoRedialsWhenSessionDropped(t *testing.T) {
+	dials := fakeDial(t, nil)
+	c, old := connectedClient(t)
+
+	err := c.do(func(fs *smb2.Share) error {
+		if fs == old {
+			return &smb2.ResponseError{Code: statusUserSessionDeleted}
+		}
+		return nil
+	})
+	if err != nil || *dials != 1 || c.fs == old {
+		t.Fatalf("err=%v dials=%d swapped=%v", err, *dials, c.fs != old)
+	}
+}
+
+// A stale session often shows up as plain "permission denied", even on the
+// share root: that must redial, while a genuinely unreadable directory (root
+// still answers) must not.
+func TestDoPermissionDeniedRedialsOnlyWhenRootIsDeniedToo(t *testing.T) {
+	old := probeRoot
+	t.Cleanup(func() { probeRoot = old })
+
+	for _, tc := range []struct {
+		name      string
+		probeErr  error
+		wantDials int32
+	}{
+		{"stale session", os.ErrPermission, 1},
+		{"really denied directory", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dials := fakeDial(t, nil)
+			c, first := connectedClient(t)
+			probeRoot = func(*smb2.Share) error { return tc.probeErr }
+
+			err := c.do(func(fs *smb2.Share) error {
+				if fs == first {
+					return &os.PathError{Op: "open", Err: os.ErrPermission}
+				}
+				return nil
+			})
+			if tc.wantDials == 0 {
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("err = %v, want permission denied", err)
+				}
+			} else if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if *dials != tc.wantDials {
+				t.Fatalf("dials = %d, want %d", *dials, tc.wantDials)
+			}
+		})
 	}
 }

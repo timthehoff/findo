@@ -154,10 +154,9 @@ func (c *Client) closeLocked() {
 	}
 }
 
-// do runs op against the mounted share. If op fails with a transport error
-// the session is dead (a Wi-Fi/route change or sleep leaves the socket
-// unusable, and nothing else would ever replace it), so it redials once and
-// retries. A failed redial keeps the old handle so the next call tries again.
+// do runs op against the mounted share. If op fails because the session is
+// dead it redials once and retries. A failed redial keeps the old handle so
+// the next call tries again.
 func (c *Client) do(op func(fs *smb2.Share) error) error {
 	c.mu.Lock()
 	fs := c.fs
@@ -167,8 +166,7 @@ func (c *Client) do(op func(fs *smb2.Share) error) error {
 	}
 
 	err := op(fs)
-	var te *smb2.TransportError
-	if !errors.As(err, &te) {
+	if err == nil || !sessionLost(fs, err) {
 		return err
 	}
 
@@ -177,6 +175,54 @@ func (c *Client) do(op func(fs *smb2.Share) error) error {
 		return fmt.Errorf("%w (reconnect failed: %v)", err, rerr)
 	}
 	return op(fs)
+}
+
+// NTSTATUS codes a server answers with once it has dropped our session or tree
+// connection (idle timeout, NAS restart, credential change) while the TCP
+// socket is still open. go-smb2 reports them as a *smb2.ResponseError.
+const (
+	statusNetworkNameDeleted   = 0xC00000C9
+	statusUserSessionDeleted   = 0xC0000203
+	statusNetworkSessionExpire = 0xC000035C
+)
+
+// probeRoot checks that a share still answers; a variable so tests can fake it.
+var probeRoot = func(fs *smb2.Share) error {
+	_, err := fs.Stat(".")
+	return err
+}
+
+// sessionLost reports whether err means fs's session is unusable and a redial
+// would help: a broken socket (a Wi-Fi/route change or sleep), or the server
+// having dropped the session. Some servers (the UNAS among them) answer
+// requests on a long-idle session with a plain "access denied", which is
+// indistinguishable from a directory we really can't read, so for that the
+// share root is probed: if even it is denied, the session is the problem.
+func sessionLost(fs *smb2.Share, err error) bool {
+	var te *smb2.TransportError
+	if errors.As(err, &te) {
+		return true
+	}
+	if isSessionStatus(err) {
+		return true
+	}
+	if errors.Is(err, os.ErrPermission) {
+		perr := probeRoot(fs)
+		return perr != nil && (errors.Is(perr, os.ErrPermission) || isSessionStatus(perr) || errors.As(perr, &te))
+	}
+	return false
+}
+
+func isSessionStatus(err error) bool {
+	var re *smb2.ResponseError
+	if !errors.As(err, &re) {
+		return false
+	}
+	switch re.Code {
+	case statusNetworkNameDeleted, statusUserSessionDeleted, statusNetworkSessionExpire:
+		return true
+	}
+	return false
 }
 
 // reconnect replaces the session that produced dead. Concurrent callers that
