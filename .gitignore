@@ -2,3 +2,8 @@
 *.db
 *.db-journal
 /backend/findo-server
+backend/scripts/embed-bakeoff/data/
+backend/scripts/embed-bakeoff/models/
+backend/scripts/embed-bakeoff/.venv/
+backend/scripts/embed-bakeoff/results.json
+backend/scripts/embed-bakeoff/llama-server-*.log
