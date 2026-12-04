@@ -48,13 +48,22 @@ the others none.
 ## What this means for search (step 5)
 
 Equal-weight RRF **lowered** nDCG@10 for the stronger models (bge-base on
-SciFact 0.745 dense -> 0.721 fused) while raising recall@50 (candidates). So
-the model should not be fused 1:1 with keyword ranking by default.
-`bakeoff.py` now also prints RRF weighted 2x and 3x toward the model; step 5
-picks the weighting, and step 6 re-measures it against Postgres's real
-`ts_rank_cd`, which is probably weaker than BM25. These benchmarks use
-question-style queries; Findo's are often short keywords and names, which
-favors keeping the keyword side in. Name matches stay pinned first either way.
+SciFact 0.745 dense -> 0.721 fused) while raising recall@50 (candidates).
+Weighting the model more recovers most of it (bge-base, nDCG@10 / r@50):
+
+| | model alone | RRF 1x | RRF 2x | RRF 3x |
+|---|---|---|---|---|
+| SciFact | 0.745 / n/a | 0.721 / 0.956 | 0.728 / 0.948 | 0.733 / 0.948 |
+| NFCorpus | 0.372 / n/a | 0.365 / 0.283 | 0.370 / 0.280 | 0.374 / 0.280 |
+
+Each step helped and the trend had not flattened at 3x. Fused ordering lands
+about at the model's own (SciFact still 0.012 below; NFCorpus a tie), so on
+these question-style benchmarks the keyword side adds little to ordering. It
+is kept for what they under-represent: file names, codes, rare terms, ids.
+Step 5 fuses with the model weighted 3x as a named constant; step 6
+re-measures against Postgres's real `ts_rank_cd` (probably weaker than the
+BM25 used here) and tries higher weights. Name matches stay pinned first
+either way.
 
 ## Caveats
 
