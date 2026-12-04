@@ -4,7 +4,7 @@ Throwaway tooling for choosing the embedding model (issue #23, part C), not
 part of the server. It runs each candidate under `llama-server` (how the
 installer will run the model service) and scores retrieval on two public
 English benchmarks, SciFact and NFCorpus, with BM25 alone, the model alone,
-and the two fused by RRF.
+and the two fused by RRF (equal weights, and weighted 2x and 3x toward the model). Results and the decision are in RESULTS.md.
 
 Run it on the Mac that will host Findo: throughput on Metal is half of what it
 measures, and a Linux box says nothing about that.

@@ -94,11 +94,11 @@ class BM25:
         return [self.ids[j] for j, _ in score.most_common(k)]
 
 
-def rrf(lists, k=60, top=50):
+def rrf(lists, k=60, top=50, weights=None):
     s = Counter()
-    for lst in lists:
+    for lst, w in zip(lists, weights or [1.0] * len(lists)):
         for r, d in enumerate(lst):
-            s[d] += 1.0 / (k + r + 1)
+            s[d] += w / (k + r + 1)
     return [d for d, _ in s.most_common(top)]
 
 
@@ -203,9 +203,13 @@ def evaluate(name, spec, url, load_s, pid, corpus, queries, qrels, bm_run, bm_fo
         top = np.argsort(-(dm @ v))[:50]
         dense[q] = [ids[j] for j in top]
     fused = {q: rrf([bm_for_rrf[q], dense[q]]) for q in qids}
+    # Equal weights let the weaker ranker drag the stronger one down, so also
+    # try weighting the model 2x and 3x (keyword weight stays 1).
+    weighted = {w: metrics({q: rrf([bm_for_rrf[q], dense[q]], weights=[1.0, w]) for q in qids}, qrels)
+                for w in (2.0, 3.0)}
     return dict(model=name, dim=int(dm.shape[1]), docs=len(ids), load_s=round(load_s, 1),
                 chunks_per_s=round(len(ids) / dt, 1), rss_mb=round(rss_mb(pid)) if pid else None, trimmed=trimmed,
-                dense=metrics(dense, qrels), rrf=metrics(fused, qrels))
+                dense=metrics(dense, qrels), rrf=metrics(fused, qrels), rrf_weighted=weighted)
 
 
 def main():
@@ -251,6 +255,9 @@ def main():
                   f"| RRF nDCG@10 {r['rrf'][0]:.3f} r@10 {r['rrf'][1]:.3f} r@50 {r['rrf'][2]:.3f} "
                   f"| {r['chunks_per_s']:.0f} chunks/s  load {r['load_s']}s  rss {r['rss_mb']} MB"
                   + (f"  ({r['trimmed']} trims to fit the context)" if r["trimmed"] else ""))
+            print(f"{'':24} RRF weighted toward the model: "
+                  + "   ".join(f"{w:g}x nDCG@10 {m[0]:.3f} r@10 {m[1]:.3f} r@50 {m[2]:.3f}"
+                              for w, m in r["rrf_weighted"].items()))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
 
