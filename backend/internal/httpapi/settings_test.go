@@ -94,3 +94,61 @@ func TestVolumeContentIndexThroughTheAPI(t *testing.T) {
 		t.Fatalf("explicit contentIndex:false did not opt out: %s", upd.Body)
 	}
 }
+
+func decodeEmbed(t *testing.T, body []byte) index.EmbedSettings {
+	t.Helper()
+	var out struct {
+		Embed index.EmbedSettings `json:"embed"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return out.Embed
+}
+
+func TestEmbedSettingsDefaultsAndPartialUpdate(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+
+	rec := doJSON(t, srv, "GET", "/settings", nil)
+	if rec.Code != http.StatusOK || decodeEmbed(t, rec.Body.Bytes()) != index.DefaultEmbedSettings() {
+		t.Fatalf("GET /settings = %d %s, want the embed defaults", rec.Code, rec.Body)
+	}
+
+	// A client may send just one field of one area; the rest stays.
+	rec = doJSON(t, srv, "PUT", "/settings", map[string]interface{}{"embed": map[string]interface{}{"enabled": true}})
+	want := index.DefaultEmbedSettings()
+	want.Enabled = true
+	if rec.Code != http.StatusOK || decodeEmbed(t, rec.Body.Bytes()) != want {
+		t.Fatalf("partial PUT = %d %s, want %+v", rec.Code, rec.Body, want)
+	}
+	if got := decodeContent(t, rec.Body.Bytes()); got != index.DefaultContentSettings() {
+		t.Fatalf("an embed-only PUT changed content settings: %+v", got)
+	}
+
+	// And the other way round leaves embed settings alone.
+	rec = doJSON(t, srv, "PUT", "/settings", map[string]interface{}{"content": map[string]interface{}{"paused": true}})
+	if rec.Code != http.StatusOK || decodeEmbed(t, rec.Body.Bytes()) != want {
+		t.Fatalf("content-only PUT = %d %s, want embed %+v", rec.Code, rec.Body, want)
+	}
+	if got := decodeEmbed(t, doJSON(t, srv, "GET", "/settings", nil).Body.Bytes()); got != want {
+		t.Fatalf("GET after PUTs = %+v, want %+v", got, want)
+	}
+}
+
+func TestEmbedSettingsRejectAnOffMachineEndpointAndSaveNothing(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+
+	// The bad embed value must also stop the (valid) content change in the
+	// same request from being saved.
+	rec := doJSON(t, srv, "PUT", "/settings", map[string]interface{}{
+		"content": map[string]interface{}{"workers": 3},
+		"embed":   map[string]interface{}{"endpoint": "http://203.0.113.9:8081"},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d %s, want 400", rec.Code, rec.Body)
+	}
+	body := doJSON(t, srv, "GET", "/settings", nil).Body.Bytes()
+	if decodeContent(t, body) != index.DefaultContentSettings() || decodeEmbed(t, body) != index.DefaultEmbedSettings() {
+		t.Fatalf("a rejected PUT changed settings: %s", body)
+	}
+}
