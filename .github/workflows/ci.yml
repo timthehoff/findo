@@ -16,6 +16,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: backend/go.mod
+      # The tests' throwaway Postgres needs the pgvector extension.
+      - name: Install pgvector
+        run: |
+          sudo apt-get update -qq
+          for v in $(ls /usr/lib/postgresql); do sudo apt-get install -y "postgresql-$v-pgvector"; done
       - working-directory: backend
         run: make check test build
 

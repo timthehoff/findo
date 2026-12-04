@@ -11,7 +11,8 @@ curl -fsSL https://raw.githubusercontent.com/timthehoff/findo/main/deploy/macos/
 ```
 
 The script needs Homebrew: it installs and starts Postgres (`brew services start
-postgresql@17`) and creates the `findo` database if they're missing, unless
+postgresql@17`) with the `pgvector` extension (for semantic search) and creates the
+`findo` database if they're missing, unless
 `.env` already sets `DATABASE_URL`. It downloads the newest release for your CPU (Apple silicon or Intel),
 checks it against the release's `SHA256SUMS`, and asks how Findo should get an HTTPS
 certificate (see [HTTPS](#https-with-caddy)), then sets up:
@@ -277,6 +278,8 @@ badge reads these releases; the installer downloads from them.
 Homebrew's Postgres listens on `localhost` and its Unix socket only, and trusts
 local connections, so Findo connects as your user with no password
 (`DATABASE_URL=postgres:///findo`). Don't expose its port to the LAN. To use a
-different server, set `DATABASE_URL` in `.env`. Back up the index with
+different server, set `DATABASE_URL` in `.env`; that server needs the `pg_trgm`
+and `pgvector` extensions (Findo creates them on first start, so the database user
+must be allowed to). Back up the index with
 `pg_dump findo`; only the `volumes` table (encrypted NAS passwords) and settings
 are irreplaceable, the rest is rebuilt by re-crawling.

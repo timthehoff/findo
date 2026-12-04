@@ -301,6 +301,25 @@ comment for the `curl` command that registers it as a volume).
   highlights the `q` words, and scrolls to `#chunk-N`. Content hits in
   `/search` carry the best chunk's number (`chunk`), so the search page
   links each snippet, and a "view extracted text" icon, straight there.
+- Embeddings (issue #23 part C, in progress, built as reviewed steps; the model
+  decision and numbers are in `backend/scripts/embed-bakeoff/RESULTS.md`).
+  **English only, one model: `bge-base-en-v1.5`** (768-d, MIT, Q8_0 GGUF), run
+  locally under `llama-server` as a launchd agent the installer will add; chunk
+  text never leaves the machine, so `embed.endpoint` must be a loopback address
+  (`EmbedSettings.Validate`). Migration 0007 creates `chunk_embeddings`
+  (`chunk_id` → `chunks` on delete cascade, `volume_id` copied from the chunk so
+  searches filter without a join, `emb vector(768)` with an HNSW cosine index);
+  the dimension is schema, so another model is a new migration that clears the
+  table, not a setting. A rewritten file's chunks are replaced, so its
+  embeddings go with them and it is queued again; opting a volume out of
+  content indexing purges them via the same cascade. The queue is a query
+  (chunks without an embedding), as for extraction. Settings `embed.enabled`
+  (off), `endpoint`, `max_chunks_per_file` ride `GET/PUT /settings` next to
+  `content`; a request is validated as a whole before either area is saved.
+  Plain RRF fusion lowered ranking quality for strong models, so search will
+  weight the model 3x over keyword ranking (step 5); name matches stay first.
+  Still to come: installer's model-service agent, the embedding worker,
+  `SearchSemantic`/`/search` fusion.
 - Accounts and access control (issue #37; the design and its rollout plan live
   there). **Passkeys only, no passwords, no email**: `users` (username,
   `admin`/`user`, disabled), `credentials` (one row per passkey, public key
@@ -428,8 +447,8 @@ comment for the `curl` command that registers it as a volume).
   which starts a throwaway cluster on a Unix socket in a temp dir and sets
   `FINDO_TEST_DSN`; each test then gets its own schema from `testdb.DSN(t)`.
   Plain `go test` without that variable **skips** database tests (with a
-  message) instead of failing. Requires `brew install postgresql@17` (or the
-  `postgresql` package on Linux). Postgres refuses to run as root, so when the
+  message) instead of failing. Requires `brew install postgresql@17 pgvector` (or the
+  `postgresql` and `postgresql-NN-pgvector` packages on Linux). Postgres refuses to run as root, so when the
   script is root (containers, the Claude cloud sandbox) it runs the server as
   the `postgres` user (or `nobody`) and adds that user to the DSN.
 - Crawl strategy is mark-and-sweep reconciliation: rows are upserted (not

@@ -5,8 +5,9 @@
 #
 #   scripts/with-testdb.sh go test ./...
 #
-# Needs Postgres with pg_trgm: brew install postgresql@17 (macOS), or the
-# postgresql package (Linux, including GitHub's runners). Postgres refuses to
+# Needs Postgres with pg_trgm and pgvector: brew install postgresql@17 pgvector
+# (macOS), or the postgresql and postgresql-NN-pgvector packages (Linux,
+# including GitHub's runners). Postgres refuses to
 # run as root, so when this script does (containers, cloud sandboxes) the
 # server runs as the postgres user, or nobody if there isn't one.
 set -eu
@@ -63,7 +64,10 @@ as_pg "$PG_CTL" -D "$dir/data" -l "$dir/log" -w \
 
 PSQL=$(dirname "$PG_CTL")/psql
 as_pg "$PSQL" -h "$dir" -d postgres -qc "CREATE DATABASE findo_test"
-as_pg "$PSQL" -h "$dir" -d findo_test -qc "CREATE EXTENSION pg_trgm"
+as_pg "$PSQL" -h "$dir" -d findo_test -qc "CREATE EXTENSION pg_trgm" \
+  || { echo "error: Postgres has no pg_trgm (contrib)" >&2; exit 1; }
+as_pg "$PSQL" -h "$dir" -d findo_test -qc "CREATE EXTENSION vector" \
+  || { echo "error: Postgres has no pgvector (brew install pgvector, or the postgresql-NN-pgvector package)" >&2; exit 1; }
 
 # The cluster's superuser is whoever ran initdb, which as root isn't "root".
 export FINDO_TEST_DSN="host=$dir dbname=findo_test${pguser:+ user=$pguser}"

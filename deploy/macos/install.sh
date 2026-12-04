@@ -261,6 +261,8 @@ PG_BIN=
 if ! grep -q '^DATABASE_URL=' "$DATA_DIR/.env"; then
   PG=postgresql@17
   brew list --formula "$PG" >/dev/null 2>&1 || brew install "$PG"
+  # pgvector holds the embeddings that semantic search uses.
+  brew list --formula pgvector >/dev/null 2>&1 || brew install pgvector
   brew services start "$PG" >/dev/null
   PG_BIN=$(brew --prefix "$PG")/bin
   for _ in $(seq 1 30); do
@@ -270,6 +272,10 @@ if ! grep -q '^DATABASE_URL=' "$DATA_DIR/.env"; then
   "$PG_BIN/pg_isready" -q || die "Postgres did not start (see: brew services info $PG)"
   "$PG_BIN/psql" -d postgres -Atqc "SELECT 1 FROM pg_database WHERE datname = 'findo'" | grep -q 1 \
     || "$PG_BIN/createdb" findo
+  # Findo's migrations create the extension too, but failing here says what is
+  # wrong instead of leaving the agent crash-looping on a migration error.
+  "$PG_BIN/psql" -d findo -qc "CREATE EXTENSION IF NOT EXISTS vector" >/dev/null \
+    || die "Postgres cannot load pgvector (try: brew reinstall pgvector, then re-run)"
 fi
 
 # ---- Caddy ---------------------------------------------------------------
