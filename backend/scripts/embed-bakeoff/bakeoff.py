@@ -41,7 +41,7 @@ MODELS = {
         q="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:", d=""),
 }
 
-MAX_DOC_CHARS = 2000  # about one Findo chunk (~1500 bytes) with headroom
+MAX_DOC_CHARS = 1500  # one Findo chunk (~1500 bytes); fits 512-token models almost always
 BATCH = 8
 
 
@@ -115,6 +115,13 @@ def metrics(run, qrels):
     return ndcg / n, r10 / n, r50 / n
 
 
+class TooLong(Exception):
+    pass
+
+
+trimmed = 0  # times a text was cut further to fit a model's context; reported per run
+
+
 def embed(url, texts):
     req = urllib.request.Request(
         url + "/v1/embeddings",
@@ -124,18 +131,34 @@ def embed(url, texts):
         with urllib.request.urlopen(req, timeout=300) as r:
             data = json.load(r)["data"]
     except urllib.error.HTTPError as e:
-        # llama-server explains a rejection in the body (too many tokens,
-        # wrong pooling, ...); urllib alone would only say "Bad Request".
-        sys.exit(f"{url} answered {e.code}: {e.read().decode(errors='replace')[:500]}\n"
+        body = e.read().decode(errors="replace")
+        if "exceed_context_size" in body:
+            raise TooLong()
+        # llama-server explains a rejection in the body; urllib alone would
+        # only say "Bad Request".
+        sys.exit(f"{url} answered {e.code}: {body[:500]}\n"
                  f"(first text sent, truncated: {texts[0][:120]!r})")
     data.sort(key=lambda x: x["index"])
     return [x["embedding"] for x in data]
 
 
+def embed_batch(url, texts):
+    """Embeds texts; one that exceeds the model's context is cut by a quarter
+    and retried (and counted), since llama-server rejects instead of truncating."""
+    global trimmed
+    try:
+        return embed(url, texts)
+    except TooLong:
+        if len(texts) > 1:
+            return embed_batch(url, texts[:1]) + embed_batch(url, texts[1:])
+        trimmed += 1
+        return embed_batch(url, [texts[0][:int(len(texts[0]) * 0.75)]])
+
+
 def embed_all(url, texts):
     out = []
     for i in range(0, len(texts), BATCH):
-        out += embed(url, texts[i:i + BATCH])
+        out += embed_batch(url, texts[i:i + BATCH])
     m = np.asarray(out, dtype=np.float32)
     return m / np.linalg.norm(m, axis=1, keepdims=True).clip(1e-9)
 
@@ -167,6 +190,8 @@ def start_server(binary, model, port, ngl):
 
 
 def evaluate(name, spec, url, load_s, pid, corpus, queries, qrels, bm_run, bm_for_rrf):
+    global trimmed
+    trimmed = 0
     ids = list(corpus)
     t0 = time.time()
     dm = embed_all(url, [spec["d"] + corpus[i] for i in ids])
@@ -179,7 +204,7 @@ def evaluate(name, spec, url, load_s, pid, corpus, queries, qrels, bm_run, bm_fo
         dense[q] = [ids[j] for j in top]
     fused = {q: rrf([bm_for_rrf[q], dense[q]]) for q in qids}
     return dict(model=name, dim=int(dm.shape[1]), docs=len(ids), load_s=round(load_s, 1),
-                chunks_per_s=round(len(ids) / dt, 1), rss_mb=round(rss_mb(pid)) if pid else None,
+                chunks_per_s=round(len(ids) / dt, 1), rss_mb=round(rss_mb(pid)) if pid else None, trimmed=trimmed,
                 dense=metrics(dense, qrels), rrf=metrics(fused, qrels))
 
 
@@ -224,7 +249,8 @@ def main():
             results.append(r)
             print(f"{name:24} dim {r['dim']:5}  dense nDCG@10 {r['dense'][0]:.3f} r@10 {r['dense'][1]:.3f} "
                   f"| RRF nDCG@10 {r['rrf'][0]:.3f} r@10 {r['rrf'][1]:.3f} r@50 {r['rrf'][2]:.3f} "
-                  f"| {r['chunks_per_s']:.0f} chunks/s  load {r['load_s']}s  rss {r['rss_mb']} MB")
+                  f"| {r['chunks_per_s']:.0f} chunks/s  load {r['load_s']}s  rss {r['rss_mb']} MB"
+                  + (f"  ({r['trimmed']} trims to fit the context)" if r["trimmed"] else ""))
     if a.json:
         json.dump(results, open(a.json, "w"), indent=1)
 

@@ -25,7 +25,7 @@ to check the script itself: `python3 stub_server.py 8199 &` then
 What the numbers are and aren't:
 
 - BM25 stands in for Postgres `ts_rank_cd` (Postgres has no BM25). Its SciFact
-  nDCG@10 (0.657) matches the published 0.665, which checks the metric code.
+  nDCG@10 (0.650 at 1500 characters) is close to the published 0.665, which checks the metric code.
   The real fused ranking is measured in step 6 against Postgres itself.
 - These are scientific and nutrition abstracts, not your files. They rank the
   models; they don't predict absolute quality on invoices and notes. Add
