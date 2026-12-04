@@ -120,8 +120,14 @@ def embed(url, texts):
         url + "/v1/embeddings",
         data=json.dumps({"input": texts, "model": "m"}).encode(),
         headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        data = json.load(r)["data"]
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            data = json.load(r)["data"]
+    except urllib.error.HTTPError as e:
+        # llama-server explains a rejection in the body (too many tokens,
+        # wrong pooling, ...); urllib alone would only say "Bad Request".
+        sys.exit(f"{url} answered {e.code}: {e.read().decode(errors='replace')[:500]}\n"
+                 f"(first text sent, truncated: {texts[0][:120]!r})")
     data.sort(key=lambda x: x["index"])
     return [x["embedding"] for x in data]
 
