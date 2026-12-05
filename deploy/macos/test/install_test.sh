@@ -58,8 +58,11 @@ SH
   printf '#!/bin/sh\nexit 0\n' > "$W/pg/bin/createdb"
   cat > "$W/pg/bin/psql" <<SH
 #!/bin/sh
+echo "psql \$*" >> "$CALLS"
 case "\$*" in
   *pg_database*) echo 1 ;;
+  *"CREATE EXTENSION"*)
+    if [ -n "\${STUB_NO_VECTOR:-}" ]; then echo 'ERROR: extension "vector" is not available' >&2; exit 1; fi ;;
   *"count(*) FROM users"*) cat "$W/users" ;;
 esac
 SH
@@ -388,6 +391,24 @@ a_custom_findo_port_is_proxied() {
 # Sourcing this file (INSTALL_TEST_SOURCE_ONLY=1) gives setup/run without running the tests.
 [ "${INSTALL_TEST_SOURCE_ONLY:-}" = 1 ] && return 0 2>/dev/null
 
+pgvector_is_installed_and_checked_before_findo_starts() {
+  run
+  ran_ok
+  has "$CALLS" "brew install pgvector"
+  has "$CALLS" "CREATE EXTENSION IF NOT EXISTS vector"
+  # A rerun on a machine that has it installs nothing again.
+  run
+  ran_ok
+  [ "$(grep -c 'brew install pgvector' "$CALLS")" = 1 ] || fail "pgvector installed twice"
+}
+
+a_postgres_without_pgvector_stops_the_install() {
+  run STUB_NO_VECTOR=1
+  ran_bad
+  has "$OUT" "cannot load pgvector"
+  [ -f "$AGENTS/com.findo.server.plist" ] && fail "no agent should be written when the database can't be used"
+}
+
 for fn in no_https_without_a_terminal_keeps_findo_local \
   private_ca_sets_up_caddy_and_explains_trust \
   public_mode_downloads_caddy_and_keeps_the_token_in_one_file \
@@ -402,7 +423,9 @@ for fn in no_https_without_a_terminal_keeps_findo_local \
   a_caddy_without_the_cloudflare_plugin_is_refused \
   the_first_administrator_is_only_offered_when_there_are_no_accounts \
   widening_http_addr_is_called_out \
-  a_custom_findo_port_is_proxied; do
+  a_custom_findo_port_is_proxied \
+  pgvector_is_installed_and_checked_before_findo_starts \
+  a_postgres_without_pgvector_stops_the_install; do
   t "$fn"
 done
 

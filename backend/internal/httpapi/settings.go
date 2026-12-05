@@ -10,6 +10,7 @@ import (
 // settingsBody is the shape of /settings: one object per feature area.
 type settingsBody struct {
 	Content *index.ContentSettings `json:"content"`
+	Embed   *index.EmbedSettings   `json:"embed"`
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +19,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsBody{Content: &cs})
+	es, err := s.idx.EmbedSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, settingsBody{Content: &cs, Embed: &es})
 }
 
 // handlePutSettings merges the request over the saved settings, so a client
@@ -30,15 +36,25 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	body := settingsBody{Content: &cur}
+	curEmbed, err := s.idx.EmbedSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	body := settingsBody{Content: &cur, Embed: &curEmbed}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
 	if body.Content == nil { // an explicit "content": null
 		body.Content = &cur
 	}
+	if body.Embed == nil {
+		body.Embed = &curEmbed
+	}
 
-	if err := s.idx.SetContentSettings(*body.Content); err != nil {
+	// Both areas are validated, then saved in one transaction, so a bad value
+	// in one doesn't leave the other half-applied.
+	if err := s.idx.SetSettings(*body.Content, *body.Embed); err != nil {
 		if errors.Is(err, index.ErrInvalidSettings) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -47,5 +63,5 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.kickContent() // limits or pause changed: let the indexer notice now
-	writeJSON(w, http.StatusOK, settingsBody{Content: body.Content})
+	writeJSON(w, http.StatusOK, settingsBody{Content: body.Content, Embed: body.Embed})
 }

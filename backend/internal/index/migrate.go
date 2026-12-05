@@ -2,10 +2,13 @@ package index
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
@@ -64,7 +67,7 @@ func (idx *Index) migrate() error {
 			return err
 		}
 		if err := idx.applyMigration(version, string(body)); err != nil {
-			return fmt.Errorf("migration %s: %w", name, err)
+			return fmt.Errorf("migration %s: %w%s", name, err, extensionHint(err))
 		}
 	}
 	return nil
@@ -84,4 +87,25 @@ func (idx *Index) applyMigration(version int, body string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// extensionHint explains a migration that failed because an extension is
+// missing or the database user may not create it. That's what a database
+// supplied through DATABASE_URL without pgvector looks like on upgrade, and
+// Postgres's own message doesn't say what to do about it. It returns "" for
+// any other failure.
+func extensionHint(err error) string {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || !strings.Contains(pgErr.Message, "extension") {
+		return ""
+	}
+	// 0A000 "extension is not available" (not installed on the server),
+	// 42501 "permission denied to create extension" (not a superuser).
+	if pgErr.Code != "0A000" && pgErr.Code != "42501" {
+		return ""
+	}
+	return " (Findo needs the Postgres extensions pg_trgm and pgvector. Install pgvector for this server," +
+		" e.g. `brew install pgvector` or the postgresql-NN-pgvector package. If the database user may not" +
+		" create extensions, run once as a superuser in this database:" +
+		" CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;)"
 }

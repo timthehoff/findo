@@ -1,6 +1,7 @@
 package index
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -107,7 +108,14 @@ func (idx *Index) SetContentSettings(cs ContentSettings) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveContentSettings(tx, cs); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// saveContentSettings writes cs, which must already be valid.
+func saveContentSettings(tx *sql.Tx, cs ContentSettings) error {
 	now := time.Now().UTC()
 	for key, value := range map[string]string{
 		"paused":         strconv.FormatBool(cs.Paused),
@@ -116,13 +124,18 @@ func (idx *Index) SetContentSettings(cs ContentSettings) error {
 		"workers":        strconv.Itoa(cs.Workers),
 		"delay_ms":       strconv.Itoa(cs.DelayMS),
 	} {
-		if _, err := tx.Exec(
-			`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
-			 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-			contentKeyPrefix+key, value, now,
-		); err != nil {
+		if err := upsertSetting(tx, contentKeyPrefix+key, value, now); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
+}
+
+func upsertSetting(tx *sql.Tx, key, value string, now time.Time) error {
+	_, err := tx.Exec(
+		`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+		 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, now,
+	)
+	return err
 }
