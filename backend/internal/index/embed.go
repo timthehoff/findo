@@ -1,6 +1,8 @@
 package index
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -50,9 +52,19 @@ func (e EmbedSettings) Validate() error {
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("%w: endpoint must be a plain http://host:port address", ErrInvalidSettings)
 	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%w: endpoint port must be between 1 and 65535", ErrInvalidSettings)
+		}
+	}
+	// Host names are case-insensitive and may end in a dot; an IP literal is
+	// taken exactly as written, since a trailing dot would make it a name that
+	// DNS could resolve anywhere.
 	host := u.Hostname()
-	if ip := net.ParseIP(host); !(host == "localhost" || (ip != nil && ip.IsLoopback())) {
-		return fmt.Errorf("%w: endpoint must be on this machine (localhost, 127.0.0.1 or ::1); file text is never sent elsewhere", ErrInvalidSettings)
+	if name := strings.ToLower(host); name != "localhost" && name != "localhost." {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("%w: endpoint must be on this machine (localhost, 127.0.0.1 or ::1); file text is never sent elsewhere", ErrInvalidSettings)
+		}
 	}
 	return nil
 }
@@ -87,10 +99,8 @@ func (idx *Index) EmbedSettings() (EmbedSettings, error) {
 	return es, rows.Err()
 }
 
-// SetEmbedSettings validates and saves es, all keys in one transaction. A
-// trailing slash on the endpoint is dropped so it's stored one way.
+// SetEmbedSettings validates and saves es, all keys in one transaction.
 func (idx *Index) SetEmbedSettings(es EmbedSettings) error {
-	es.Endpoint = strings.TrimSuffix(es.Endpoint, "/")
 	if err := es.Validate(); err != nil {
 		return err
 	}
@@ -99,20 +109,44 @@ func (idx *Index) SetEmbedSettings(es EmbedSettings) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveEmbedSettings(tx, es); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// SetSettings validates both areas, then saves them in one transaction, so a
+// storage error can't leave one saved and the other not.
+func (idx *Index) SetSettings(cs ContentSettings, es EmbedSettings) error {
+	if err := errors.Join(cs.Validate(), es.Validate()); err != nil {
+		return err
+	}
+	tx, err := idx.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := saveContentSettings(tx, cs); err != nil {
+		return err
+	}
+	if err := saveEmbedSettings(tx, es); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// saveEmbedSettings writes es, which must already be valid. Validation allows
+// at most one trailing slash on the endpoint; it's dropped so it's stored one way.
+func saveEmbedSettings(tx *sql.Tx, es EmbedSettings) error {
 	now := time.Now().UTC()
 	for key, value := range map[string]string{
 		"enabled":             strconv.FormatBool(es.Enabled),
-		"endpoint":            es.Endpoint,
+		"endpoint":            strings.TrimSuffix(es.Endpoint, "/"),
 		"max_chunks_per_file": strconv.Itoa(es.MaxChunksPerFile),
 	} {
-		if _, err := tx.Exec(
-			`INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
-			 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-			embedKeyPrefix+key, value, now,
-		); err != nil {
+		if err := upsertSetting(tx, embedKeyPrefix+key, value, now); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

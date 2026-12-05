@@ -279,7 +279,10 @@ Homebrew's Postgres listens on `localhost` and its Unix socket only, and trusts
 local connections, so Findo connects as your user with no password
 (`DATABASE_URL=postgres:///findo`). Don't expose its port to the LAN. To use a
 different server, set `DATABASE_URL` in `.env`; that server needs the `pg_trgm`
-and `pgvector` extensions (Findo creates them on first start, so the database user
-must be allowed to). Back up the index with
+and `pgvector` extensions installed. Findo creates them on first start, but
+`pgvector` isn't a "trusted" extension, so unless the database user is a superuser
+run this once as one, in that database, before upgrading:
+`CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm;`.
+If it is missing, Findo stops at start-up and the log says so. Back up the index with
 `pg_dump findo`; only the `volumes` table (encrypted NAS passwords) and settings
 are irreplaceable, the rest is rebuilt by re-crawling.

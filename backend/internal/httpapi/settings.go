@@ -52,17 +52,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		body.Embed = &curEmbed
 	}
 
-	// Check both before saving either, so a bad value in one area doesn't
-	// leave the other half-applied.
-	if err := errors.Join(body.Content.Validate(), body.Embed.Validate()); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.idx.SetContentSettings(*body.Content); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.idx.SetEmbedSettings(*body.Embed); err != nil {
+	// Both areas are validated, then saved in one transaction, so a bad value
+	// in one doesn't leave the other half-applied.
+	if err := s.idx.SetSettings(*body.Content, *body.Embed); err != nil {
+		if errors.Is(err, index.ErrInvalidSettings) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

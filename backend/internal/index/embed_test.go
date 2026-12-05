@@ -66,6 +66,10 @@ func TestEmbedSettingsValidation(t *testing.T) {
 		"a query":              func(e *EmbedSettings) { e.Endpoint = "http://127.0.0.1:8081?x=1" },
 		"unspecified address":  func(e *EmbedSettings) { e.Endpoint = "http://0.0.0.0:8081" },
 		"loopback look-alike":  func(e *EmbedSettings) { e.Endpoint = "http://localhost.evil.test:8081" },
+		"port zero":            func(e *EmbedSettings) { e.Endpoint = "http://127.0.0.1:0" },
+		"port too large":       func(e *EmbedSettings) { e.Endpoint = "http://127.0.0.1:65536" },
+		"two trailing slashes": func(e *EmbedSettings) { e.Endpoint = "http://127.0.0.1:8081//" },
+		"an IP with a dot":     func(e *EmbedSettings) { e.Endpoint = "http://127.0.0.1.:8081" },
 	} {
 		e := ok
 		mutate(&e)
@@ -77,7 +81,10 @@ func TestEmbedSettingsValidation(t *testing.T) {
 	if got, _ := idx.EmbedSettings(); got != ok {
 		t.Fatalf("rejected values were saved: %+v", got)
 	}
-	for _, good := range []string{"http://127.0.0.1:8081", "http://127.8.8.8", "http://localhost", "http://[::1]:8081/"} {
+	for _, good := range []string{
+		"http://127.0.0.1:8081", "http://127.8.8.8", "http://localhost", "http://[::1]:8081/",
+		"http://LocalHost:8081", "http://localhost.:8081", "http://127.0.0.1:65535",
+	} {
 		e := ok
 		e.Endpoint = good
 		if err := idx.SetEmbedSettings(e); err != nil {
@@ -176,5 +183,53 @@ func TestEmbeddingsAreFixedAtTheModelsDimensionAndSearchableByCosine(t *testing.
 	var n int
 	if err := idx.db.QueryRow(`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'chunk_embeddings' AND indexdef LIKE '%hnsw%vector_cosine_ops%'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("hnsw cosine index count = %d err=%v, want 1", n, err)
+	}
+}
+
+func TestSetSettingsSavesBothAreasOrNeither(t *testing.T) {
+	idx := openTest(t)
+	cs, es := DefaultContentSettings(), DefaultEmbedSettings()
+	cs.Workers = 3
+	es.Enabled = true
+	if err := idx.SetSettings(cs, es); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := idx.ContentSettings(); got != cs {
+		t.Fatalf("content = %+v, want %+v", got, cs)
+	}
+	if got, _ := idx.EmbedSettings(); got != es {
+		t.Fatalf("embed = %+v, want %+v", got, es)
+	}
+
+	// A bad value in either area saves nothing.
+	badContent, badEmbed := cs, es
+	badContent.Workers, badEmbed.Endpoint = 99, "http://203.0.113.9:8081"
+	good := cs
+	good.Workers = 2
+	for name, args := range map[string][2]interface{}{
+		"bad content": {badContent, es},
+		"bad embed":   {good, badEmbed},
+	} {
+		if err := idx.SetSettings(args[0].(ContentSettings), args[1].(EmbedSettings)); !errors.Is(err, ErrInvalidSettings) {
+			t.Errorf("%s: err = %v, want ErrInvalidSettings", name, err)
+		}
+	}
+	if got, _ := idx.ContentSettings(); got != cs {
+		t.Fatalf("a rejected save changed content settings: %+v", got)
+	}
+
+	// A storage error while writing the embed rows rolls the content rows back too.
+	if _, err := idx.db.Exec(`CREATE FUNCTION fail_embed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.db.Exec(`CREATE TRIGGER fail_embed BEFORE INSERT OR UPDATE ON settings
+		FOR EACH ROW WHEN (NEW.key LIKE 'embed.%') EXECUTE FUNCTION fail_embed()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.SetSettings(good, es); err == nil || errors.Is(err, ErrInvalidSettings) {
+		t.Fatalf("err = %v, want a storage error", err)
+	}
+	if got, _ := idx.ContentSettings(); got != cs {
+		t.Fatalf("content settings = %+v after a failed embed write, want the old %+v (one transaction)", got, cs)
 	}
 }

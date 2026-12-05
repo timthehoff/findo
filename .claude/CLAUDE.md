@@ -315,7 +315,11 @@ comment for the `curl` command that registers it as a volume).
   content indexing purges them via the same cascade. The queue is a query
   (chunks without an embedding), as for extraction. Settings `embed.enabled`
   (off), `endpoint`, `max_chunks_per_file` ride `GET/PUT /settings` next to
-  `content`; a request is validated as a whole before either area is saved.
+  `content`; both areas are validated, then saved in one transaction
+  (`Index.SetSettings`). The endpoint check is case-insensitive for `localhost`,
+  takes IP literals exactly as written, and requires a port of 1 to 65535. A
+  database without pgvector (or a role that can't create it) makes migration 0007
+  fail with a message naming what to install and run (`extensionHint`).
   Plain RRF fusion lowered ranking quality for strong models, so search will
   weight the model 3x over keyword ranking (step 5); name matches stay first.
   Still to come: installer's model-service agent, the embedding worker,
