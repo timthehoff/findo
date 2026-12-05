@@ -423,7 +423,9 @@ for fn in no_https_without_a_terminal_keeps_findo_local \
   a_caddy_without_the_cloudflare_plugin_is_refused \
   the_first_administrator_is_only_offered_when_there_are_no_accounts \
   widening_http_addr_is_called_out \
-  a_custom_findo_port_is_proxied; do
+  a_custom_findo_port_is_proxied \
+  pgvector_is_installed_and_checked_before_findo_starts \
+  a_postgres_without_pgvector_stops_the_install; do
   t "$fn"
 done
 
