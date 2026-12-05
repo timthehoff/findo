@@ -23,6 +23,7 @@ certificate (see [HTTPS](#https-with-caddy)), then sets up:
 | Config | `~/Library/Application Support/Findo/.env` |
 | Index database | Postgres database `findo` (Homebrew's `postgresql@17`, `brew services`) |
 | Log | `~/Library/Logs/Findo/findo.log` |
+| Embedding model service | Homebrew's `llama.cpp` (`llama-server`) as agent `com.findo.embed`, on `127.0.0.1:8081` only; the model `bge-base-en-v1.5-q8_0.gguf` in `models/` next to `.env`; log `~/Library/Logs/Findo/embed.log` |
 | Agent | `~/Library/LaunchAgents/com.findo.server.plist`, label `com.findo.server` |
 | Caddy (HTTPS) | agent `com.findo.caddy`; config `Caddyfile` and, for a public certificate, its Cloudflare token in `caddy.env`, both in the config directory next to `.env`; its certificates in `caddy-data/`; log `~/Library/Logs/Findo/caddy.log` |
 
@@ -34,13 +35,44 @@ port (default `127.0.0.1:8080`), then re-run the script to restart.
 
 Environment overrides: `FINDO_VERSION=0.4.0` pins a release instead of the
 newest; `FINDO_BINARY=/path/to/findo-server` installs a local build (for
-example from `make build`) instead of downloading. The HTTPS choices below can be
+example from `make build`) instead of downloading. `FINDO_EMBED=0` skips the model
+service below, and `FINDO_MODEL=/path/to/bge-base-en-v1.5-q8_0.gguf` supplies the
+model file yourself (it is still checked) for an install without internet access
+to Hugging Face. The HTTPS choices below can be
 given as variables too, so the script can run without a terminal.
 
 When it finishes it offers to create the first account, an administrator, and
 prints the link that registers their passkey (see [Accounts](#accounts-and-signing-in)).
 Add your NAS on the Volumes page. Register it by IP or a real DNS name rather
 than a `.local` mDNS name, which launchd services may not resolve.
+
+## The embedding model service
+
+Semantic search (finding files by meaning, not only by words) needs text turned
+into vectors by a model. Findo runs one, locally: the installer installs
+Homebrew's `llama.cpp` and runs its `llama-server` as a second launchd agent,
+`com.findo.embed`, serving a single English model, **bge-base-en-v1.5** (MIT
+licence, 768 dimensions, about 118 MB, about 260 MB of memory while running).
+Nothing is sent to a cloud service, and the server listens on `127.0.0.1` only.
+Findo itself refuses any other address for it.
+
+The model file is downloaded once from Hugging Face (a public file; none of your
+data is sent) at a pinned version, and the installer checks it against a SHA-256
+it has built in, so a changed or swapped file is not installed. A re-run keeps
+the file if it still matches and replaces it if it doesn't. Choosing why this
+model and how it compared with the others is in
+`backend/scripts/embed-bakeoff/RESULTS.md`.
+
+The installer starts the service but nothing uses it yet: Findo's own switch
+(`embed.enabled`) stays off until the indexer that feeds it ships. To check it,
+`curl http://127.0.0.1:8081/health`.
+
+If `llama-server` exits straight away, look at `~/Library/Logs/Findo/embed.log`.
+A `DYLD_LIBRARY_PATH` or `DYLD_FALLBACK_LIBRARY_PATH` set in your shell profile
+(some machine-learning toolchains do) can make it load the wrong libraries;
+launchd doesn't pass your profile to the agent, but the installer's own check
+runs `llama-server --version` without those variables and stops with a message if
+that fails.
 
 ## Accounts and signing in
 
@@ -253,16 +285,17 @@ tail -f ~/Library/Logs/Findo/caddy.log   # HTTPS
 ```sh
 launchctl bootout gui/$(id -u)/com.findo.server
 launchctl bootout gui/$(id -u)/com.findo.caddy        # if HTTPS was set up
-rm ~/Library/LaunchAgents/com.findo.server.plist ~/Library/LaunchAgents/com.findo.caddy.plist
+launchctl bootout gui/$(id -u)/com.findo.embed        # the embedding model service
+rm ~/Library/LaunchAgents/com.findo.server.plist ~/Library/LaunchAgents/com.findo.caddy.plist ~/Library/LaunchAgents/com.findo.embed.plist
 rm ~/.local/bin/findo-server ~/.local/bin/findo-caddy
 ```
 
 The config directory and the Postgres database are left in place. To discard the
 index, stored credentials, certificates and (for a private authority) its root
-key, delete `~/Library/Application Support/Findo` and run `dropdb findo` (from
+key and the downloaded model (`models/`), delete `~/Library/Application Support/Findo` and run `dropdb findo` (from
 `$(brew --prefix postgresql@17)/bin`). If you used a private authority, also remove
 its root certificate from your devices. A Homebrew Caddy is removed with
-`brew uninstall caddy`.
+`brew uninstall caddy`, and llama.cpp with `brew uninstall llama.cpp`.
 
 ## Cutting a release
 

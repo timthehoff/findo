@@ -86,7 +86,8 @@ index in a Homebrew-managed local Postgres (`postgresql@17`, database
 `findo`, installed and started by the script), log
 in `~/Library/Logs/Findo`. It generates `FINDO_MASTER_KEY` once and never
 overwrites an existing `.env`; `FINDO_VERSION` pins a release and
-`FINDO_BINARY` installs a local build. See `docs/macos-install.md`.
+`FINDO_BINARY` installs a local build. It also runs a local embedding model
+service as a third agent (see "Embeddings" below). See `docs/macos-install.md`.
 **HTTPS** (passkeys need it): Findo stays on `127.0.0.1:8080` and does no TLS;
 the installer also runs Caddy as a second agent (`com.findo.caddy`, ports 80/443,
 `admin off`) reverse-proxying to it, in one of two modes chosen by a prompt (read
@@ -322,8 +323,20 @@ comment for the `curl` command that registers it as a volume).
   fail with a message naming what to install and run (`extensionHint`).
   Plain RRF fusion lowered ranking quality for strong models, so search will
   weight the model 3x over keyword ranking (step 5); name matches stay first.
-  Still to come: installer's model-service agent, the embedding worker,
-  `SearchSemantic`/`/search` fusion.
+  The installer (step 3) runs the model service: Homebrew's `llama.cpp` as a third
+  launchd agent, `com.findo.embed`, `llama-server --embeddings` on
+  `127.0.0.1:8081` (the default `embed.endpoint`), flags as in the bake-off
+  (`-c/-b/-ub 8192 -ngl 99`). The model file is downloaded once to
+  `Findo/models/` from a Hugging Face URL pinned to a commit and checked against a
+  SHA-256 in the script (`MODEL_COMMIT`, `MODEL_SHA256`; a mismatch installs
+  nothing; `FINDO_MODEL` supplies the file, still checked; `FINDO_EMBED=0` skips
+  all of it). The installer runs `llama-server --version` with `DYLD_*` unset,
+  since launchd gives the agent no shell profile and a profile's `DYLD_*` path
+  once broke it. Note for the worker: a chunk of about 1500 bytes is nearly
+  always under the model's 512-token limit but not always (symbols, non-Latin
+  text), and `llama-server` answers 400 `exceed_context_size_error` instead of
+  truncating, so the worker must cut and retry such a chunk. Still to come: the
+  embedding worker, `SearchSemantic`/`/search` fusion.
 - Accounts and access control (issue #37; the design and its rollout plan live
   there). **Passkeys only, no passwords, no email**: `users` (username,
   `admin`/`user`, disabled), `credentials` (one row per passkey, public key
