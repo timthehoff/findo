@@ -27,7 +27,7 @@ setup() {
   BIN=$HOME_DIR/.local/bin
   AGENTS=$HOME_DIR/Library/LaunchAgents
   CALLS=$W/calls.log
-  mkdir -p "$HOME_DIR" "$W/bin" "$W/pg/bin" "$W/brew/bin" "$W/stubs"
+  mkdir -p "$HOME_DIR" "$W/bin" "$W/pg/bin" "$W/brew/bin" "$W/llama/bin" "$W/stubs"
   : > "$CALLS"
   echo 0 > "$W/users"
 
@@ -47,7 +47,12 @@ SH
 #!/bin/sh
 echo "brew \$*" >> "$CALLS"
 case "\$1" in
-  --prefix) [ -n "\${2:-}" ] && echo "$W/pg" || echo "$W/brew" ;;
+  --prefix)
+    case "\${2:-}" in
+      "") echo "$W/brew" ;;
+      llama.cpp) echo "$W/llama" ;;
+      *) echo "$W/pg" ;;
+    esac ;;
   list) grep -qx "\$3" "$W/installed" 2>/dev/null && exit 0 || exit 1 ;;
   install) echo "\$2" >> "$W/installed"; [ "\$2" = caddy ] && cp "$W/stubs/caddy" "$W/brew/bin/caddy" ;;
 esac
@@ -65,6 +70,20 @@ case "\$*" in
     if [ -n "\${STUB_NO_VECTOR:-}" ]; then echo 'ERROR: extension "vector" is not available' >&2; exit 1; fi ;;
   *"count(*) FROM users"*) cat "$W/users" ;;
 esac
+SH
+  # llama.cpp's server, and a shasum that knows the pinned hash belongs to the
+  # fake model file (real hashing can't make a stand-in match a real model's)
+  cat > "$W/llama/bin/llama-server" <<SH
+#!/bin/sh
+[ -n "\${STUB_LLAMA_BROKEN:-}" ] && exit 1
+exit 0
+SH
+  PIN=$(sed -n 's/^MODEL_SHA256=//p' "$INSTALL")
+  cat > "$W/bin/shasum" <<SH
+#!/bin/sh
+for f; do :; done
+if grep -q '^FAKEMODEL' "\$f" 2>/dev/null; then h=$PIN; else h=0000000000000000000000000000000000000000000000000000000000000000; fi
+echo "\$h  \$f"
 SH
   # Caddy and Findo themselves
   cat > "$W/stubs/caddy" <<SH
@@ -98,14 +117,17 @@ while [ \$# -gt 0 ]; do
   shift
 done
 case "\$url" in
-  */healthz) exit 0 ;;
+  */healthz | */health) exit 0 ;;
+  *huggingface.co/*)
+    [ -n "\${STUB_MODEL_FAIL:-}" ] && exit 22
+    if [ -n "\${STUB_BAD_MODEL:-}" ]; then echo garbage > "\$out"; else echo FAKEMODEL > "\$out"; fi ;;
   *caddyserver.com/api/download*)
     [ -n "\${STUB_DL_FAIL:-}" ] && exit 22
     cp "$W/stubs/caddy" "\$out" ;;
   *) exit 22 ;;
 esac
 SH
-  chmod +x "$W"/bin/* "$W"/pg/bin/* "$W"/stubs/*
+  chmod +x "$W"/bin/* "$W"/pg/bin/* "$W"/llama/bin/* "$W"/stubs/*
 }
 
 # run [VAR=value ...]: the installer on the fake machine; output in $OUT, status in $RC.
@@ -133,7 +155,7 @@ no_https_without_a_terminal_keeps_findo_local() {
   has "$DATA/.env" FINDO_MASTER_KEY=
   hasnt "$DATA/.env" FINDO_PUBLIC_URL
   has "$OUT" "FINDO_HTTPS=public"
-  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 1 ] || fail "only Findo's agent should be started"
+  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 2 ] || fail "only Findo's and the model service's agents should be started"
   has "$OUT" "user add --admin <name>"
 }
 
@@ -253,7 +275,7 @@ a_rerun_updates_without_touching_the_setup() {
   has "$DATA/.env" "FINDO_PUBLIC_URL=https://findo.home.arpa"
   has "$OUT" "https://findo.home.arpa/"
   has "$CALLS" "launchctl bootstrap"
-  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 2 ] || fail "both agents should be restarted on an update"
+  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 3 ] || fail "all three agents should be restarted on an update"
   [ "$(grep -c '^FINDO_PUBLIC_URL=' "$DATA/.env")" = 1 ] || fail "FINDO_PUBLIC_URL should appear once"
 }
 
@@ -409,6 +431,93 @@ a_postgres_without_pgvector_stops_the_install() {
   [ -f "$AGENTS/com.findo.server.plist" ] && fail "no agent should be written when the database can't be used"
 }
 
+embed_model_service_is_installed_and_bound_to_this_machine() {
+  run
+  ran_ok
+  has "$CALLS" "brew install llama.cpp"
+  has "$CALLS" "huggingface.co/CompendiumLabs/bge-base-en-v1.5-gguf/resolve/24914efd"
+  has "$DATA/models/bge-base-en-v1.5-q8_0.gguf" FAKEMODEL
+  P=$AGENTS/com.findo.embed.plist
+  has "$P" "<string>$W/llama/bin/llama-server</string>"
+  has "$P" "<string>--embeddings</string>"
+  has "$P" "<string>--host</string>"
+  has "$P" "<string>127.0.0.1</string>"
+  has "$P" "<string>8081</string>"
+  has "$P" "<string>$DATA/models/bge-base-en-v1.5-q8_0.gguf</string>"
+  has "$P" "embed.log"
+  hasnt "$P" "0.0.0.0"
+  hasnt "$P" DYLD
+  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 2 ] || fail "Findo's and the model service's agents should both be started"
+}
+
+a_rerun_keeps_the_model_without_downloading_it_again() {
+  run
+  ran_ok
+  run
+  ran_ok
+  [ "$(grep -c 'curl .*huggingface.co' "$CALLS")" = 1 ] || fail "the model was downloaded more than once"
+  [ "$(grep -c 'brew install llama.cpp' "$CALLS")" = 1 ] || fail "llama.cpp installed twice"
+  [ -f "$AGENTS/com.findo.embed.plist" ] || fail "the model service's agent should still be there"
+}
+
+a_corrupt_model_on_disk_is_replaced() {
+  mkdir -p "$DATA/models"
+  echo half-a-download > "$DATA/models/bge-base-en-v1.5-q8_0.gguf"
+  run
+  ran_ok
+  has "$DATA/models/bge-base-en-v1.5-q8_0.gguf" FAKEMODEL
+}
+
+a_download_with_the_wrong_checksum_is_not_installed() {
+  run STUB_BAD_MODEL=1
+  ran_bad
+  has "$OUT" "checksum doesn't match"
+  [ -f "$DATA/models/bge-base-en-v1.5-q8_0.gguf" ] && fail "a model that fails its checksum must not be left in place"
+  [ -f "$AGENTS/com.findo.embed.plist" ] && fail "no model service without a verified model"
+  [ -f "$AGENTS/com.findo.server.plist" ] && fail "nothing should be started after a failed install"
+}
+
+a_failed_model_download_stops_the_install() {
+  run STUB_MODEL_FAIL=1
+  ran_bad
+  has "$OUT" "could not download the embedding model"
+  [ -f "$AGENTS/com.findo.server.plist" ] && fail "nothing should be started after a failed install"
+}
+
+an_offline_install_uses_the_model_you_supply() {
+  echo FAKEMODEL > "$W/mine.gguf"
+  run FINDO_MODEL="$W/mine.gguf"
+  ran_ok
+  hasnt "$CALLS" "huggingface.co"
+  has "$DATA/models/bge-base-en-v1.5-q8_0.gguf" FAKEMODEL
+}
+
+a_model_you_supply_is_checked_too() {
+  echo not-the-model > "$W/mine.gguf"
+  run FINDO_MODEL="$W/mine.gguf"
+  ran_bad
+  has "$OUT" "checksum doesn't match"
+  [ -f "$DATA/models/bge-base-en-v1.5-q8_0.gguf" ] && fail "an unverified model must not be installed"
+}
+
+the_model_service_can_be_skipped() {
+  run FINDO_EMBED=0
+  ran_ok
+  hasnt "$CALLS" "llama.cpp"
+  hasnt "$CALLS" "huggingface.co"
+  [ -d "$DATA/models" ] && fail "no model directory when the model service is skipped"
+  [ -f "$AGENTS/com.findo.embed.plist" ] && fail "no model agent when the model service is skipped"
+  [ "$(grep -c 'launchctl bootstrap' "$CALLS")" = 1 ] || fail "only Findo's agent should be started"
+}
+
+a_llama_server_that_will_not_start_stops_the_install() {
+  run STUB_LLAMA_BROKEN=1
+  ran_bad
+  has "$OUT" "llama-server won't start"
+  has "$OUT" "DYLD_LIBRARY_PATH"
+  [ -f "$AGENTS/com.findo.server.plist" ] && fail "nothing should be started after a failed install"
+}
+
 for fn in no_https_without_a_terminal_keeps_findo_local \
   private_ca_sets_up_caddy_and_explains_trust \
   public_mode_downloads_caddy_and_keeps_the_token_in_one_file \
@@ -425,7 +534,16 @@ for fn in no_https_without_a_terminal_keeps_findo_local \
   widening_http_addr_is_called_out \
   a_custom_findo_port_is_proxied \
   pgvector_is_installed_and_checked_before_findo_starts \
-  a_postgres_without_pgvector_stops_the_install; do
+  a_postgres_without_pgvector_stops_the_install \
+  embed_model_service_is_installed_and_bound_to_this_machine \
+  a_rerun_keeps_the_model_without_downloading_it_again \
+  a_corrupt_model_on_disk_is_replaced \
+  a_download_with_the_wrong_checksum_is_not_installed \
+  a_failed_model_download_stops_the_install \
+  an_offline_install_uses_the_model_you_supply \
+  a_model_you_supply_is_checked_too \
+  the_model_service_can_be_skipped \
+  a_llama_server_that_will_not_start_stops_the_install; do
   t "$fn"
 done
 

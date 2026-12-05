@@ -23,6 +23,13 @@
 #                 and Zone:DNS:Edit on your zone
 #   FINDO_ADMIN   create this first administrator when there are no accounts
 #
+# It also runs the local model service that semantic search will use: Homebrew's
+# llama.cpp serving the pinned embedding model (about 118 MB, downloaded once
+# and checked against a SHA-256 baked into this script) on 127.0.0.1:8081.
+# File text goes to it and nowhere else. FINDO_EMBED=0 skips it, and
+# FINDO_MODEL=/path/to/bge-base-en-v1.5-q8_0.gguf supplies the model file
+# yourself (still checked) for an offline install.
+#
 # Other overrides: FINDO_VERSION (pin a release, e.g. 0.4.0; default newest),
 # FINDO_BINARY (install this local findo-server instead of downloading, e.g. one
 # built with `make build`), FINDO_CADDY_BINARY (use this Caddy instead of
@@ -43,6 +50,16 @@ CADDYFILE=$DATA_DIR/Caddyfile
 CADDY_ENV=$DATA_DIR/caddy.env
 CADDY_STATE=$DATA_DIR/caddy-data
 ROOT_CA=$DATA_DIR/findo-root-ca.crt
+EMBED_LABEL=com.findo.embed
+EMBED_PLIST=$AGENTS/$EMBED_LABEL.plist
+EMBED_PORT=8081 # the default embed.endpoint in Findo's settings
+MODEL_DIR=$DATA_DIR/models
+MODEL_NAME=bge-base-en-v1.5-q8_0.gguf
+# The one model Findo's schema (768 dimensions) is built for, MIT licensed.
+# Pinned to a commit and a hash: a changed or swapped file fails the install.
+MODEL_COMMIT=24914efdfa9ee54e815c3fcaa78a617031251c5c
+MODEL_SHA256=ad1afe72cd6654a558667a3db10878b049a75bfd72912e1dabb91310d671173c
+MODEL_URL=https://huggingface.co/CompendiumLabs/bge-base-en-v1.5-gguf/resolve/$MODEL_COMMIT/$MODEL_NAME
 TTY=${FINDO_TTY:-/dev/tty}
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -121,6 +138,8 @@ hide_token() {
     *) sed "s/$1/[token hidden]/g" ;;
   esac
 }
+
+sha256_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 # reload_agent LABEL PLIST: (re)start a launchd agent. bootout is asynchronous,
 # so wait for the old instance to go away before bootstrapping the new one.
@@ -278,6 +297,35 @@ if ! grep -q '^DATABASE_URL=' "$DATA_DIR/.env"; then
     || die "Postgres cannot load pgvector (try: brew reinstall pgvector, then re-run)"
 fi
 
+# ---- Embedding model service ---------------------------------------------
+
+EMBED=
+if [ "${FINDO_EMBED:-1}" != 0 ]; then
+  brew list --formula llama.cpp >/dev/null 2>&1 || brew install llama.cpp
+  LLAMA=$(brew --prefix llama.cpp)/bin/llama-server
+  [ -x "$LLAMA" ] || die "llama-server not found at $LLAMA (try: brew reinstall llama.cpp)"
+  # launchd starts it without your shell's environment, so check it the same
+  # way: a DYLD_* path in your profile can make it load the wrong libraries.
+  env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$LLAMA" --version >/dev/null 2>&1 \
+    || die "llama-server won't start (try: brew reinstall llama.cpp; if you set DYLD_LIBRARY_PATH in your shell profile, that can break it)"
+
+  MODEL_FILE=$MODEL_DIR/$MODEL_NAME
+  if [ ! -f "$MODEL_FILE" ] || [ "$(sha256_of "$MODEL_FILE")" != "$MODEL_SHA256" ]; then
+    mkdir -p "$MODEL_DIR"
+    if [ -n "${FINDO_MODEL:-}" ]; then
+      cp "$FINDO_MODEL" "$tmp/$MODEL_NAME" || die "could not read FINDO_MODEL ($FINDO_MODEL)"
+    else
+      say "Downloading the embedding model ($MODEL_NAME, about 118 MB)..."
+      curl -fL --retry 3 --progress-bar -o "$tmp/$MODEL_NAME" "$MODEL_URL" \
+        || die "could not download the embedding model from $MODEL_URL"
+    fi
+    [ "$(sha256_of "$tmp/$MODEL_NAME")" = "$MODEL_SHA256" ] \
+      || die "the embedding model's checksum doesn't match the one this installer expects, so it was not installed"
+    mv "$tmp/$MODEL_NAME" "$MODEL_FILE"
+  fi
+  EMBED=1
+fi
+
 # ---- Caddy ---------------------------------------------------------------
 
 CADDY=
@@ -427,6 +475,52 @@ PLISTEOF
   plutil -lint "$CADDY_PLIST" >/dev/null
 fi
 
+# The model service: llama.cpp's server, embeddings only, on this machine only.
+# The sizes are what the bake-off ran with (the model reads at most 512 tokens
+# per text); -ngl 99 puts every layer on the GPU.
+if [ -n "$EMBED" ]; then
+  cat > "$EMBED_PLIST" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$EMBED_LABEL</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$LLAMA</string>
+		<string>-m</string>
+		<string>$MODEL_FILE</string>
+		<string>--embeddings</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>$EMBED_PORT</string>
+		<string>-c</string>
+		<string>8192</string>
+		<string>-b</string>
+		<string>8192</string>
+		<string>-ub</string>
+		<string>8192</string>
+		<string>-ngl</string>
+		<string>99</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>$DATA_DIR</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>$LOG_DIR/embed.log</string>
+	<key>StandardErrorPath</key>
+	<string>$LOG_DIR/embed.log</string>
+</dict>
+</plist>
+PLISTEOF
+  plutil -lint "$EMBED_PLIST" >/dev/null
+fi
+
 # launchd doesn't expand ~ or $HOME, so the real paths are written out. Findo
 # reads .env from its working directory.
 cat > "$PLIST" <<PLISTEOF
@@ -461,6 +555,9 @@ reload_agent "$LABEL" "$PLIST"
 if [ -n "$CADDY" ]; then
   reload_agent "$CADDY_LABEL" "$CADDY_PLIST"
 fi
+if [ -n "$EMBED" ]; then
+  reload_agent "$EMBED_LABEL" "$EMBED_PLIST"
+fi
 
 # ---- wait for it, and say what's left to do -------------------------------
 
@@ -477,6 +574,18 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [ -n "$findo_up" ] || say "warning: Findo hasn't answered yet; see $LOG_DIR/findo.log" >&2
+
+if [ -n "$EMBED" ]; then
+  embed_up=
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 3 "http://127.0.0.1:$EMBED_PORT/health" >/dev/null 2>&1; then
+      embed_up=1
+      break
+    fi
+    sleep 1
+  done
+  [ -n "$embed_up" ] || say "warning: the embedding model service hasn't answered yet; see $LOG_DIR/embed.log" >&2
+fi
 
 LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
 
